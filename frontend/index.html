@@ -1,0 +1,192 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>АрендаДом — платформа аренды недвижимости</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="/" onclick="goHome(event)">
+      <span class="brand-mark">А</span>
+      <span>
+        <strong>АрендаДом</strong>
+        <small>платформа аренды недвижимости</small>
+      </span>
+    </a>
+    <nav class="nav">
+      <button class="nav-link active" data-nav="search" onclick="showSearch()">Поиск</button>
+      <button class="nav-link" data-nav="applications" onclick="showApplications()">Мои заявки</button>
+      <button class="nav-link" data-nav="add" onclick="showAddListing()">Сдать жильё</button>
+    </nav>
+    <div class="account">
+      <span id="userChip" class="user-chip hidden"></span>
+      <button id="loginBtn" class="btn btn-ghost" onclick="openAuth()">Войти</button>
+      <button id="logoutBtn" class="btn btn-ghost hidden" onclick="logout()">Выйти</button>
+    </div>
+  </header>
+
+  <main>
+    <section id="hero" class="hero">
+      <div class="hero-copy">
+        <span class="eyebrow">Аренда без посредников</span>
+        <h1>Найдите дом, в котором<br>хочется жить</h1>
+        <p>Квартиры, дома и комнаты в Томске и Северске. Онлайн-заявка, проверка документов и депозит — в одном сценарии.</p>
+      </div>
+      <form class="search-panel" onsubmit="runSearch(event)">
+        <label>
+          <span>Что ищем</span>
+          <input id="q" type="text" placeholder="Академгородок, студия, дом…">
+        </label>
+        <label>
+          <span>Город</span>
+          <select id="city">
+            <option value="">Любой</option>
+            <option>Томск</option>
+            <option>Северск</option>
+          </select>
+        </label>
+        <label>
+          <span>Тип</span>
+          <select id="type">
+            <option value="">Любой</option>
+            <option value="apartment">Квартира</option>
+            <option value="house">Дом</option>
+            <option value="room">Комната</option>
+          </select>
+        </label>
+        <label>
+          <span>До, ₽/мес</span>
+          <input id="maxPrice" type="number" min="0" step="1000" placeholder="50 000">
+        </label>
+        <button class="btn btn-primary" type="submit">Найти</button>
+      </form>
+    </section>
+
+    <section id="statsBar" class="stats-bar hidden">
+      <div><b id="statListings">—</b><span>объявлений</span></div>
+      <div><b id="statApplications">—</b><span>заявок</span></div>
+      <div><b id="statConfirmed">—</b><span>подтверждено</span></div>
+      <div><b id="statDeposits">—</b><span>депозитов оплачено</span></div>
+      <div class="stats-note">данные CQRS-аналитики</div>
+    </section>
+
+    <section id="searchSection" class="section">
+      <div class="section-head">
+        <div>
+          <h2 id="resultsTitle">Доступные объявления</h2>
+          <p id="resultsMeta" class="muted">Загрузка…</p>
+        </div>
+        <button class="btn btn-ghost" onclick="resetSearch()">Сбросить фильтры</button>
+      </div>
+      <div id="listingGrid" class="listing-grid"></div>
+      <div id="emptyState" class="empty hidden">
+        <div class="empty-icon">⌂</div>
+        <h3>Ничего не найдено</h3>
+        <p>Попробуйте изменить запрос или сбросить фильтры.</p>
+      </div>
+    </section>
+
+    <section id="applicationsSection" class="section hidden">
+      <div class="section-head">
+        <div>
+          <h2>Мои заявки</h2>
+          <p class="muted">Статусы обновляются из Saga и Event Store</p>
+        </div>
+        <button class="btn btn-ghost" onclick="loadApplications()">Обновить</button>
+      </div>
+      <div id="applicationsList" class="applications-list"></div>
+    </section>
+
+    <section id="addSection" class="section hidden">
+      <div class="section-head">
+        <div>
+          <h2>Сдать жильё</h2>
+          <p class="muted">Объявление сразу попадёт в поиск через CQRS-проекцию</p>
+        </div>
+      </div>
+      <form id="addListingForm" class="form-card" onsubmit="createListing(event)">
+        <div class="form-grid">
+          <label class="span-2"><span>Заголовок</span><input name="title" required minlength="3" placeholder="2-комнатная квартира в Академгородке"></label>
+          <label><span>Город</span><select name="city"><option>Томск</option><option>Северск</option></select></label>
+          <label><span>Район</span><input name="district" placeholder="Академгородок"></label>
+          <label class="span-2"><span>Адрес</span><input name="address" placeholder="пр. Академический, 16"></label>
+          <label><span>Тип</span><select name="type"><option value="apartment">Квартира</option><option value="house">Дом</option><option value="room">Комната</option></select></label>
+          <label><span>Комнат</span><input name="rooms" type="number" min="1" value="2" required></label>
+          <label><span>Площадь, м²</span><input name="area" type="number" min="1" step="0.5" value="54" required></label>
+          <label><span>Этаж</span><input name="floor" type="number" min="1" value="4" required></label>
+          <label><span>Аренда, ₽/мес</span><input name="pricePerMonth" type="number" min="1" step="500" value="32000" required></label>
+          <label><span>Депозит, ₽</span><input name="deposit" type="number" min="0" step="500" value="32000" required></label>
+          <label class="span-2"><span>Описание</span><textarea name="description" rows="3" placeholder="Светлая квартира, балкон, рядом парк…"></textarea></label>
+        </div>
+        <div class="form-actions">
+          <button class="btn btn-primary" type="submit">Опубликовать</button>
+          <span class="muted" id="addRoleHint">Публикация доступна роли «Арендодатель»</span>
+        </div>
+      </form>
+    </section>
+  </main>
+
+  <!-- Auth modal -->
+  <div id="authModal" class="modal hidden" onclick="closeOnBackdrop(event, 'authModal')">
+    <div class="modal-card auth-card">
+      <button class="modal-close" onclick="closeModal('authModal')">×</button>
+      <h2>Вход в АрендаДом</h2>
+      <p class="muted">Один аккаунт — арендатор или арендодатель.</p>
+      <div class="tabs">
+        <button id="tabLogin" class="tab active" onclick="switchAuthTab('login')">Вход</button>
+        <button id="tabRegister" class="tab" onclick="switchAuthTab('register')">Регистрация</button>
+      </div>
+      <form id="loginForm" onsubmit="login(event)">
+        <label><span>E-mail</span><input name="email" type="email" required value="tenant@example.com"></label>
+        <label><span>Пароль</span><input name="password" type="password" required minlength="6" value="secret123"></label>
+        <button class="btn btn-primary btn-block" type="submit">Войти</button>
+      </form>
+      <form id="registerForm" class="hidden" onsubmit="register(event)">
+        <label><span>E-mail</span><input name="email" type="email" required></label>
+        <label><span>Пароль</span><input name="password" type="password" required minlength="6"></label>
+        <label><span>Роль</span>
+          <select name="role">
+            <option value="tenant">Арендатор</option>
+            <option value="landlord">Арендодатель</option>
+          </select>
+        </label>
+        <button class="btn btn-primary btn-block" type="submit">Создать аккаунт</button>
+      </form>
+    </div>
+  </div>
+
+  <!-- Listing modal -->
+  <div id="listingModal" class="modal hidden" onclick="closeOnBackdrop(event, 'listingModal')">
+    <div class="modal-card listing-modal-card">
+      <button class="modal-close" onclick="closeModal('listingModal')">×</button>
+      <div id="listingModalBody"></div>
+    </div>
+  </div>
+
+  <!-- Application modal -->
+  <div id="applicationModal" class="modal hidden" onclick="closeOnBackdrop(event, 'applicationModal')">
+    <div class="modal-card">
+      <button class="modal-close" onclick="closeModal('applicationModal')">×</button>
+      <div id="applicationModalBody"></div>
+    </div>
+  </div>
+
+  <footer class="footer">
+    <div class="inner">
+      <span>© 2026 АрендаДом — курсовая работа по архитектуре информационных систем</span>
+      <span>Микросервисы: Auth · Listing · Search · Booking · Payment · Document · Notification · Analytics</span>
+      <a href="/api-docs" target="_blank">API Docs</a>
+      <a href="http://localhost:8500" target="_blank">Consul</a>
+      <a href="http://localhost:3000" target="_blank">Grafana</a>
+      <a href="http://localhost:16686" target="_blank">Jaeger</a>
+      <a href="http://localhost:8090" target="_blank">Kafka UI</a>
+      <a href="http://localhost:15672" target="_blank">RabbitMQ</a>
+    </div>
+  </footer>
+
+  <div id="toast" class="toast hidden"></div>
+  <script src="/app.js"></script>
+</body>
+</html>
