@@ -1,6 +1,7 @@
 services:
+  # ================= Инфраструктура =================
   kafka:
-    image: apache/kafka:3.7.0          # было bitnami/kafka:3.7
+    image: apache/kafka:3.7.0
     container_name: kafka
     ports:
       - "9092:9092"
@@ -25,66 +26,23 @@ services:
       timeout: 5s
       retries: 15
     restart: unless-stopped
-    networks:
-      - marketplace_net
+    networks: [marketplace_net]
 
   kafka-ui:
-    image: ghcr.io/kafbat/kafka-ui:v1.2.0   # было provectuslabs/kafka-ui:latest
+    image: ghcr.io/kafbat/kafka-ui:v1.2.0
     container_name: kafka-ui
     ports:
       - "8090:8080"
     environment:
       KAFKA_CLUSTERS_0_NAME: local
       KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: kafka:9092
-      DYNAMIC_CONFIG_ENABLED: "true"       # опционально: включить визард настройки
+      DYNAMIC_CONFIG_ENABLED: "true"
     depends_on:
       kafka:
         condition: service_healthy
     restart: unless-stopped
-    networks:
-      - marketplace_net
+    networks: [marketplace_net]
 
-  order-es:
-    build: ./order_es_service
-    container_name: order-es
-    environment:
-      PORT: 8000
-      KAFKA_BROKER: kafka:9092
-      KAFKA_TOPIC: orders-events
-      EVENTS_FILE: /data/events.json
-      CONSUL_URL: http://consul:8500
-      SERVICE_ID: order-es-1
-    volumes:
-      - order_es_data:/data
-      - ./observability.py:/app/observability.py:ro
-    depends_on:
-      kafka:
-        condition: service_healthy
-      consul:
-        condition: service_healthy
-    restart: unless-stopped
-    networks:
-      - marketplace_net
-
-  analytics:
-    build: ./analytics_service
-    container_name: analytics
-    volumes:
-      - ./observability.py:/app/observability.py:ro
-    environment:
-      PORT: 8000
-      KAFKA_BROKER: kafka:9092
-      KAFKA_TOPIC: orders-events
-      CONSUL_URL: http://consul:8500
-      SERVICE_ID: analytics-1
-    depends_on:
-      kafka:
-        condition: service_healthy
-      consul:
-        condition: service_healthy
-    restart: unless-stopped
-    networks:
-      - marketplace_net
   consul:
     image: hashicorp/consul:1.15
     container_name: consul
@@ -103,8 +61,8 @@ services:
     image: rabbitmq:3-management
     container_name: rabbitmq
     ports:
-      - "5672:5672"      # AMQP
-      - "15672:15672"    # Management UI
+      - "5672:5672"
+      - "15672:15672"
     environment:
       RABBITMQ_DEFAULT_USER: guest
       RABBITMQ_DEFAULT_PASS: guest
@@ -116,6 +74,7 @@ services:
     restart: unless-stopped
     networks: [marketplace_net]
 
+  # ================= Бизнес-сервисы =================
   auth:
     build: ./auth_service
     container_name: auth
@@ -132,87 +91,136 @@ services:
     restart: unless-stopped
     networks: [marketplace_net]
 
-  # ЛР7: единая точка входа — JWT-валидация, rate limiting, RBAC-заголовки.
-  api-gateway:
-    build: ./api_gateway
-    container_name: api-gateway
+  # Listing Catalog — два инстанса с общим volume.
+  listing-1:
+    build: ./listing_service
+    container_name: listing-1
     volumes:
+      - listing_data:/data
       - ./observability.py:/app/observability.py:ro
     environment:
-      SERVICE_ID: api-gateway-1
-      PORT: 8000
-      JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET in .env}
-      AUTH_URL: http://auth:8000
-      CATALOG_URLS: http://catalog-1:8001,http://catalog-2:8002
-      ORDER_URL: http://order:8000
-      ES_URL: http://order-es:8000
-      ANALYTICS_URL: http://analytics:8000
-      RATE_LIMIT_MAX: ${RATE_LIMIT_MAX:-100}
-      RATE_LIMIT_WINDOW: ${RATE_LIMIT_WINDOW:-900}
-      LOGIN_RATE_LIMIT_MAX: ${LOGIN_RATE_LIMIT_MAX:-5}
-    depends_on: [auth, catalog-1, catalog-2, order]
-    restart: unless-stopped
-    networks: [marketplace_net]
-
-  catalog-1:
-    build: ./catalog_service
-    container_name: catalog-1
-    environment:
-      SERVICE_ID: catalog-1
-      INSTANCE_NAME: catalog-1
+      SERVICE_ID: listing-1
+      INSTANCE_NAME: listing-1
       PORT: 8001
       CONSUL_URL: http://consul:8500
-    volumes:
-      - catalog_data:/data
-      - ./observability.py:/app/observability.py:ro
+      KAFKA_BROKER: kafka:9092
+      KAFKA_TOPIC: listing-events
+      PUBLISH_SEED_EVENTS: "true"
+      RABBITMQ_URL: "amqp://guest:guest@rabbitmq:5672/%2F"
+      LISTING_DATA_FILE: /data/listings.json
     depends_on:
       consul: {condition: service_healthy}
+      kafka: {condition: service_healthy}
+      rabbitmq: {condition: service_healthy}
     restart: unless-stopped
     networks: [marketplace_net]
 
-  catalog-2:
-    build: ./catalog_service
-    container_name: catalog-2
+  listing-2:
+    build: ./listing_service
+    container_name: listing-2
+    volumes:
+      - listing_data:/data
+      - ./observability.py:/app/observability.py:ro
     environment:
-      SERVICE_ID: catalog-2
-      INSTANCE_NAME: catalog-2
+      SERVICE_ID: listing-2
+      INSTANCE_NAME: listing-2
       PORT: 8002
       CONSUL_URL: http://consul:8500
-    volumes:
-      - catalog_data:/data
-      - ./observability.py:/app/observability.py:ro
+      KAFKA_BROKER: kafka:9092
+      KAFKA_TOPIC: listing-events
+      PUBLISH_SEED_EVENTS: "false"
+      RABBITMQ_URL: "amqp://guest:guest@rabbitmq:5672/%2F"
+      LISTING_DATA_FILE: /data/listings.json
     depends_on:
       consul: {condition: service_healthy}
+      kafka: {condition: service_healthy}
+      rabbitmq: {condition: service_healthy}
     restart: unless-stopped
     networks: [marketplace_net]
 
-  order:
-    build:
-      context: .
-      dockerfile: order_service/Dockerfile
-    container_name: order
+  search:
+    build: ./search_service
+    container_name: search
     volumes:
       - ./observability.py:/app/observability.py:ro
     environment:
-      SERVICE_ID: order-1
+      SERVICE_ID: search-1
       PORT: 8000
       CONSUL_URL: http://consul:8500
-      RABBITMQ_URL: "amqp://guest:guest@rabbitmq:5672/%2F"
-      PAYMENT_GRPC_URL: "payment:50051"
-      PAYMENT_GRPC_TIMEOUT: "2.0"
-      CB_FAIL_MAX: "5"
-      CB_RESET_TIMEOUT: "10"
+      KAFKA_BROKER: kafka:9092
+      KAFKA_TOPIC: listing-events
+      LISTING_URL: http://listing-1:8001
+    depends_on:
+      consul: {condition: service_healthy}
+      kafka: {condition: service_healthy}
+      listing-1: {condition: service_started}
+    restart: unless-stopped
+    networks: [marketplace_net]
+
+  document:
+    build: ./document_service
+    container_name: document
+    volumes:
+      - ./observability.py:/app/observability.py:ro
+    environment:
+      SERVICE_ID: document-1
+      PORT: 8000
+      CONSUL_URL: http://consul:8500
+      REGISTRY_URL: http://registry-stub:8000
+      REGISTRY_TIMEOUT: "2.5"
+      CB_FAIL_MAX: "3"
+      CB_RESET_TIMEOUT: "15"
       CB_SUCCESS_THRESHOLD: "1"
     depends_on:
-      consul:
-        condition: service_healthy
-      rabbitmq:
-        condition: service_healthy
-      payment:
-        condition: service_started
+      consul: {condition: service_healthy}
+      registry-stub: {condition: service_started}
     restart: unless-stopped
-    networks:
-      - marketplace_net
+    networks: [marketplace_net]
+
+  registry-stub:
+    build: ./registry_stub_service
+    container_name: registry-stub
+    ports:
+      - "8010:8000"
+    volumes:
+      - ./observability.py:/app/observability.py:ro
+    environment:
+      PORT: 8000
+      REGISTRY_MODE: ok
+    restart: unless-stopped
+    networks: [marketplace_net]
+
+  booking:
+    build:
+      context: .
+      dockerfile: booking_service/Dockerfile
+    container_name: booking
+    volumes:
+      - ./observability.py:/app/observability.py:ro
+    environment:
+      SERVICE_ID: booking-1
+      PORT: 8000
+      CONSUL_URL: http://consul:8500
+      LISTING_URL: http://listing-1:8001
+      DOCUMENT_URL: http://document:8000
+      DOCUMENT_TIMEOUT: "3.0"
+      PAYMENT_GRPC_URL: payment:50051
+      PAYMENT_GRPC_TIMEOUT: "2.0"
+      RABBITMQ_URL: "amqp://guest:guest@rabbitmq:5672/%2F"
+      KAFKA_BROKER: kafka:9092
+      KAFKA_TOPIC: booking-events
+      CB_FAIL_MAX: "3"
+      CB_RESET_TIMEOUT: "15"
+      CB_SUCCESS_THRESHOLD: "1"
+    depends_on:
+      consul: {condition: service_healthy}
+      rabbitmq: {condition: service_healthy}
+      kafka: {condition: service_healthy}
+      listing-1: {condition: service_started}
+      document: {condition: service_started}
+      payment: {condition: service_started}
+    restart: unless-stopped
+    networks: [marketplace_net]
 
   payment:
     build:
@@ -227,13 +235,30 @@ services:
       RABBITMQ_URL: "amqp://guest:guest@rabbitmq:5672/%2F"
       GRPC_PORT: "50051"
     ports:
-      - "50051:50051"          # для grpcurl с хоста
+      - "50051:50051"
     depends_on:
-      rabbitmq:
-        condition: service_healthy
+      rabbitmq: {condition: service_healthy}
     restart: unless-stopped
-    networks:
-      - marketplace_net
+    networks: [marketplace_net]
+
+  booking-es:
+    build: ./booking_es_service
+    container_name: booking-es
+    environment:
+      SERVICE_ID: booking-es-1
+      PORT: 8000
+      KAFKA_BROKER: kafka:9092
+      KAFKA_TOPIC: booking-es-events
+      EVENTS_FILE: /data/events.json
+      CONSUL_URL: http://consul:8500
+    volumes:
+      - booking_es_data:/data
+      - ./observability.py:/app/observability.py:ro
+    depends_on:
+      kafka: {condition: service_healthy}
+      consul: {condition: service_healthy}
+    restart: unless-stopped
+    networks: [marketplace_net]
 
   notification:
     build: ./notification_service
@@ -249,16 +274,52 @@ services:
     restart: unless-stopped
     networks: [marketplace_net]
 
-  graphql-gateway:
-    build: ./graphql_gateway
-    container_name: graphql-gateway
+  analytics:
+    build: ./analytics_service
+    container_name: analytics
     volumes:
       - ./observability.py:/app/observability.py:ro
     environment:
+      SERVICE_ID: analytics-1
       PORT: 8000
-      ORDER_URL: http://order:8000
-      CATALOG_URL: http://catalog-1:8001
-    depends_on: [order, catalog-1, catalog-2]
+      KAFKA_BROKER: kafka:9092
+      KAFKA_TOPICS: listing-events,booking-events,booking-es-events
+      CONSUL_URL: http://consul:8500
+    depends_on:
+      kafka: {condition: service_healthy}
+      consul: {condition: service_healthy}
+    restart: unless-stopped
+    networks: [marketplace_net]
+
+  # ================= Edge =================
+  api-gateway:
+    build: ./api_gateway
+    container_name: api-gateway
+    volumes:
+      - ./observability.py:/app/observability.py:ro
+    environment:
+      SERVICE_ID: api-gateway-1
+      PORT: 8000
+      JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET in .env}
+      AUTH_URL: http://auth:8000
+      LISTING_URLS: http://listing-1:8001,http://listing-2:8002
+      SEARCH_URL: http://search:8000
+      BOOKING_URL: http://booking:8000
+      DOCUMENT_URL: http://document:8000
+      ES_URL: http://booking-es:8000
+      ANALYTICS_URL: http://analytics:8000
+      RATE_LIMIT_MAX: ${RATE_LIMIT_MAX:-1000}
+      RATE_LIMIT_WINDOW: ${RATE_LIMIT_WINDOW:-900}
+      LOGIN_RATE_LIMIT_MAX: ${LOGIN_RATE_LIMIT_MAX:-100}
+    depends_on:
+      - auth
+      - listing-1
+      - listing-2
+      - search
+      - booking
+      - document
+      - booking-es
+      - analytics
     restart: unless-stopped
     networks: [marketplace_net]
 
@@ -268,12 +329,12 @@ services:
     ports: ["80:80"]
     volumes:
       - ./nginx/nginx.conf:/etc/nginx/conf.d/default.conf:ro
-      - ./nginx/lr7-demo.html:/usr/share/nginx/html/lr7-demo.html:ro
-    depends_on: [api-gateway, graphql-gateway]
+      - ./frontend:/usr/share/nginx/html:ro
+    depends_on: [api-gateway]
     restart: unless-stopped
     networks: [marketplace_net]
 
-  # ================= ЛР8: Observability =================
+  # ================= Observability =================
   jaeger:
     image: jaegertracing/all-in-one:1.50
     container_name: jaeger
@@ -281,9 +342,9 @@ services:
       COLLECTOR_OTLP_ENABLED: "true"
       SPAN_STORAGE_TYPE: memory
     ports:
-      - "16686:16686"   # Jaeger UI
-      - "4318:4318"     # OTLP HTTP
-      - "4317:4317"     # OTLP gRPC
+      - "16686:16686"
+      - "4318:4318"
+      - "4317:4317"
     restart: unless-stopped
     networks: [marketplace_net]
 
@@ -345,15 +406,14 @@ services:
     restart: unless-stopped
     networks: [marketplace_net]
 
-
 networks:
   marketplace_net:
     driver: bridge
 
 volumes:
   kafka_data:
-  order_es_data:
-  catalog_data:
+  listing_data:
+  booking_es_data:
   loki_data:
   prometheus_data:
   grafana_data:

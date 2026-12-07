@@ -15,8 +15,8 @@ API Gateway (ЛР7).
      валидирует подпись и срок действия (exp).
   3. Извлекает sub (userId) и role из токена и передаёт их внутренним
      сервисам через заголовки X-User-Id, X-User-Role, X-User-Email.
-  4. Проксирует запрос в нужный сервис (Catalog — round-robin по двум
-     инстансам), сохраняя прежние пути (/api/catalog/products и т.д.).
+  4. Проксирует запрос в нужный сервис (Listing Catalog — round-robin по двум
+     инстансам), снимая префикс /api/<service> (/api/listings/1 -> /1).
 
 Внутренние сервисы JWT не проверяют: они доверяют заголовкам шлюза и
 выполняют только RBAC-проверку роли.
@@ -47,10 +47,12 @@ if not JWT_SECRET:
     raise RuntimeError("JWT_SECRET is not set")
 
 AUTH_URL = os.getenv("AUTH_URL", "http://auth:8000")
-CATALOG_URLS = [u.strip() for u in os.getenv(
-    "CATALOG_URLS", "http://catalog-1:8001,http://catalog-2:8002").split(",") if u.strip()]
-ORDER_URL = os.getenv("ORDER_URL", "http://order:8000")
-ES_URL = os.getenv("ES_URL", "http://order-es:8000")
+LISTING_URLS = [u.strip() for u in os.getenv(
+    "LISTING_URLS", "http://listing-1:8001,http://listing-2:8002").split(",") if u.strip()]
+SEARCH_URL = os.getenv("SEARCH_URL", "http://search:8000")
+BOOKING_URL = os.getenv("BOOKING_URL", "http://booking:8000")
+DOCUMENT_URL = os.getenv("DOCUMENT_URL", "http://document:8000")
+ES_URL = os.getenv("ES_URL", "http://booking-es:8000")
 ANALYTICS_URL = os.getenv("ANALYTICS_URL", "http://analytics:8000")
 
 RATE_LIMIT_MAX = int(os.getenv("RATE_LIMIT_MAX", "100"))
@@ -66,16 +68,23 @@ log = logging.getLogger(SERVICE_ID)
 # Порядок важен: проверяем самые длинные префиксы.
 ROUTES: List[Tuple[str, List[str]]] = [
     ("/api/auth", [AUTH_URL]),
-    ("/api/catalog", CATALOG_URLS),
-    ("/api/orders", [ORDER_URL]),
+    ("/api/listings", LISTING_URLS),
+    ("/api/search", [SEARCH_URL]),
+    ("/api/applications", [BOOKING_URL]),
+    ("/api/documents", [DOCUMENT_URL]),
     ("/api/es", [ES_URL]),
     ("/api/analytics", [ANALYTICS_URL]),
 ]
 
-# Алиасы из ЛР2: /auth/* и /catalog/*.
+# Короткие алиасы для клиентов и демонстраций.
 ALIASES = {
     "/auth": "/api/auth",
-    "/catalog": "/api/catalog",
+    "/listings": "/api/listings",
+    "/search": "/api/search",
+    "/applications": "/api/applications",
+    "/documents": "/api/documents",
+    "/es": "/api/es",
+    "/analytics": "/api/analytics",
 }
 
 # Публичные маршруты — JWT не требуется.
@@ -88,6 +97,10 @@ PUBLIC_PATHS = {
     "/api/auth/login",
     "/api/auth/health",
 }
+
+# Каталог и поиск доступны без авторизации (GET). Заявки, документы,
+# аналитика и Event Store — только с JWT.
+PUBLIC_GET_PREFIXES = ("/api/listings", "/api/search", "/api/analytics")
 
 # Страницы документации открыты без токена, чтобы Swagger UI можно было
 # использовать для демонстрации: бизнес-эндпоинты при этом защищены.
@@ -181,7 +194,8 @@ async def lifespan(app: FastAPI):
         await app.state.client.aclose()
 
 
-app = FastAPI(title="API Gateway (JWT + RBAC + Rate Limiting)", lifespan=lifespan)
+app = FastAPI(title="API Gateway (JWT + RBAC + Rate Limiting + Failover)",
+              lifespan=lifespan)
 instrument_fastapi(app, "api-gateway")
 
 
@@ -231,7 +245,13 @@ async def gateway(path: str, request: Request):
 
     # ---------- 2. JWT validation ----------
     identity: Optional[dict] = None
-    if path not in PUBLIC_PATHS and not path.endswith(DOC_SUFFIXES):
+    is_public_get = (
+        request.method == "GET"
+        and any(path == p or path.startswith(p + "/") for p in PUBLIC_GET_PREFIXES)
+    )
+    is_public_health = path.endswith("/health")
+    if path not in PUBLIC_PATHS and not path.endswith(DOC_SUFFIXES) \
+            and not is_public_get and not is_public_health:
         auth = request.headers.get("authorization", "")
         if not auth.startswith("Bearer "):
             return JSONResponse(

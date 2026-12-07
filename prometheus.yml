@@ -18,35 +18,45 @@ scrape_configs:
     static_configs:
       - targets: ["auth:8000"]
 
-  - job_name: catalog-1
+  - job_name: listing-1
     metrics_path: /metrics
     static_configs:
-      - targets: ["catalog-1:8001"]
+      - targets: ["listing-1:8001"]
 
-  - job_name: catalog-2
+  - job_name: listing-2
     metrics_path: /metrics
     static_configs:
-      - targets: ["catalog-2:8002"]
+      - targets: ["listing-2:8002"]
 
-  - job_name: order
+  - job_name: search
     metrics_path: /metrics
     static_configs:
-      - targets: ["order:8000"]
+      - targets: ["search:8000"]
 
-  - job_name: order-es
+  - job_name: booking
     metrics_path: /metrics
     static_configs:
-      - targets: ["order-es:8000"]
+      - targets: ["booking:8000"]
+
+  - job_name: document
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["document:8000"]
+
+  - job_name: registry-stub
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["registry-stub:8000"]
+
+  - job_name: booking-es
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["booking-es:8000"]
 
   - job_name: analytics
     metrics_path: /metrics
     static_configs:
       - targets: ["analytics:8000"]
-
-  - job_name: graphql-gateway
-    metrics_path: /metrics
-    static_configs:
-      - targets: ["graphql-gateway:8000"]
 
   # Сервисы без HTTP-сервера: prometheus_client.start_http_server()
   - job_name: payment

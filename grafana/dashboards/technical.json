@@ -38,7 +38,7 @@
       "options": {
         "legend": {
           "displayMode": "list",
-          "placement": "right",
+          "placement": "bottom",
           "showLegend": true,
           "calcs": []
         },
@@ -92,7 +92,8 @@
         "legend": {
           "displayMode": "list",
           "placement": "bottom",
-          "showLegend": true
+          "showLegend": true,
+          "calcs": []
         },
         "tooltip": {
           "mode": "multi",
@@ -105,12 +106,12 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "histogram_quantile(0.95, sum by (le, job) (rate(http_request_duration_seconds_bucket[1m])))",
-          "legendFormat": "p95 {{job}}",
+          "expr": "histogram_quantile(0.95, sum by (job, le) (rate(http_request_duration_seconds_bucket[1m])))",
+          "legendFormat": "{{job}}",
           "refId": "A"
         }
       ],
-      "title": "Время отклика p95 (http_request_duration_seconds)",
+      "title": "p95 времени ответа по сервисам",
       "type": "timeseries"
     },
     {
@@ -124,9 +125,9 @@
             "mode": "palette-classic"
           },
           "custom": {
-            "drawStyle": "bars",
+            "drawStyle": "line",
             "lineInterpolation": "linear",
-            "fillOpacity": 30,
+            "fillOpacity": 10,
             "showPoints": "never"
           },
           "unit": "short"
@@ -144,7 +145,8 @@
         "legend": {
           "displayMode": "list",
           "placement": "bottom",
-          "showLegend": true
+          "showLegend": true,
+          "calcs": []
         },
         "tooltip": {
           "mode": "multi",
@@ -162,7 +164,7 @@
           "refId": "A"
         }
       ],
-      "title": "Ошибки в секунду (errors_total)",
+      "title": "Ошибки по сервисам (errors_total)",
       "type": "timeseries"
     },
     {
@@ -176,9 +178,9 @@
             "mode": "palette-classic"
           },
           "custom": {
-            "drawStyle": "bars",
+            "drawStyle": "line",
             "lineInterpolation": "linear",
-            "fillOpacity": 30,
+            "fillOpacity": 10,
             "showPoints": "never"
           },
           "unit": "reqps"
@@ -196,7 +198,8 @@
         "legend": {
           "displayMode": "list",
           "placement": "bottom",
-          "showLegend": true
+          "showLegend": true,
+          "calcs": []
         },
         "tooltip": {
           "mode": "multi",
@@ -214,7 +217,113 @@
           "refId": "A"
         }
       ],
-      "title": "Запросы по кодам ответа",
+      "title": "HTTP-статусы",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "fillOpacity": 10,
+            "showPoints": "never"
+          },
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 16
+      },
+      "id": 5,
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true,
+          "calcs": []
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum by (breaker, state) (increase(circuit_state_changes_total[$__range]))",
+          "legendFormat": "{{breaker}} → {{state}}",
+          "refId": "A"
+        }
+      ],
+      "title": "Срабатывания Circuit Breaker",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "fillOpacity": 10,
+            "showPoints": "never"
+          },
+          "unit": "reqps"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 16
+      },
+      "id": 6,
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true,
+          "calcs": []
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "topk(10, sum by (endpoint) (rate(http_requests_total[1m])))",
+          "legendFormat": "{{endpoint}}",
+          "refId": "A"
+        }
+      ],
+      "title": "Топ-10 endpoint'ов по RPS",
       "type": "timeseries"
     }
   ],
@@ -222,7 +331,7 @@
   "schemaVersion": 38,
   "style": "dark",
   "tags": [
-    "lr8",
+    "rental",
     "observability",
     "technical"
   ],
@@ -230,13 +339,13 @@
     "list": []
   },
   "time": {
-    "from": "now-15m",
+    "from": "now-30m",
     "to": "now"
   },
   "timepicker": {},
   "timezone": "browser",
-  "title": "ЛР8 — Технический дашборд",
-  "uid": "lr8-technical",
+  "title": "Аренда — технический дашборд",
+  "uid": "rental-technical",
   "version": 1,
   "weekStart": ""
 }
