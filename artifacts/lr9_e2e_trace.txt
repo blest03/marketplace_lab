@@ -1,0 +1,4 @@
+TRACE_ID=d2b44d92c627a137011146c29d24d75a
+URL=http://localhost:16686/trace/d2b44d92c627a137011146c29d24d75a
+SERVICES=api-gateway, notification-service, order-service, payment-service
+SPANS=4

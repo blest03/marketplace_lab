@@ -1,0 +1,26 @@
+# Секреты и локальная конфигурация
+.env
+.env.*
+!.env.example
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+
+# Данные и артефакты запуска
+data/
+*.log
+
+# Отчёты и архивы (хранятся вне репозитория)
+*.docx
+*.pdf
+*.zip
+
+# ОС / IDE
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/

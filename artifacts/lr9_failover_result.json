@@ -1,0 +1,11 @@
+{
+  "scenario": "catalog-1 остановлен, 20 GET /api/catalog/products",
+  "ok": 20,
+  "failed": 0,
+  "instances": {
+    "catalog-2": 20
+  },
+  "avg_latency_ms": 2000.74,
+  "max_latency_ms": 4015.67,
+  "pass": true
+}

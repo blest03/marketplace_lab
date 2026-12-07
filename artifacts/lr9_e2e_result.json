@@ -1,0 +1,69 @@
+{
+  "email": "lr9_f98c37e0@example.com",
+  "steps": [
+    {
+      "step": "register",
+      "status": 201,
+      "body": {
+        "id": "5a2941f3-0744-4123-951e-d796af0c274a",
+        "email": "lr9_f98c37e0@example.com",
+        "role": "user",
+        "service": "auth-1"
+      }
+    },
+    {
+      "step": "login",
+      "status": 200,
+      "userId": "5a2941f3-0744-4123-951e-d796af0c274a"
+    },
+    {
+      "step": "catalog",
+      "status": 200,
+      "instance_id": "catalog-1",
+      "productId": 1
+    },
+    {
+      "step": "order_confirmed",
+      "orderId": 106,
+      "status": "CONFIRMED"
+    },
+    {
+      "step": "analytics",
+      "status": 200,
+      "before": {
+        "totalOrders": 1,
+        "totalCreatedAmount": 1500.0,
+        "totalPaidAmount": 1500.0,
+        "ordersByStatus": {
+          "CREATED": 0,
+          "PAID": 1,
+          "CANCELLED": 0
+        },
+        "averageOrderAmount": 1500.0,
+        "eventTypeCounts": {
+          "OrderCreated": 1,
+          "OrderPaid": 1
+        },
+        "processedEvents": 2
+      },
+      "after": {
+        "totalOrders": 2,
+        "totalCreatedAmount": 3000.0,
+        "totalPaidAmount": 3000.0,
+        "ordersByStatus": {
+          "CREATED": 0,
+          "PAID": 2,
+          "CANCELLED": 0
+        },
+        "averageOrderAmount": 1500.0,
+        "eventTypeCounts": {
+          "OrderCreated": 2,
+          "OrderPaid": 2
+        },
+        "processedEvents": 4
+      }
+    }
+  ],
+  "success": true,
+  "trace_hint": "Jaeger: Service=api-gateway, Operation=POST /api/orders/orders"
+}

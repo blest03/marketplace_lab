@@ -1,0 +1,300 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ЛР7 — JWT, RBAC и Rate Limiting</title>
+<style>
+  :root {
+    --bg: #f6f7f9;
+    --panel: #ffffff;
+    --ink: #16181d;
+    --muted: #6b7280;
+    --line: #e3e6ea;
+    --ok: #0f7b3f;
+    --okbg: #e7f6ec;
+    --warn: #9a5b00;
+    --warnbg: #fff4e0;
+    --err: #b42318;
+    --errbg: #fdecea;
+    --accent: #1e4fd8;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; padding: 28px 32px 60px;
+    font-family: "Segoe UI", system-ui, sans-serif;
+    color: var(--ink); background: var(--bg);
+  }
+  h1 { font-size: 24px; margin: 0 0 6px; letter-spacing: -0.2px; }
+  .sub { margin: 0 0 20px; color: var(--muted); font-size: 14px; }
+  .bar { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-bottom: 18px; }
+  button {
+    font: 600 14px "Segoe UI", system-ui, sans-serif;
+    border: 0; border-radius: 8px; padding: 10px 16px; cursor: pointer;
+    background: var(--accent); color: #fff;
+  }
+  button.secondary { background: #fff; color: var(--ink); border: 1px solid var(--line); }
+  button:disabled { opacity: .5; cursor: default; }
+  .hint { color: var(--muted); font-size: 13px; }
+  .log {
+    background: var(--panel); border: 1px solid var(--line); border-radius: 12px;
+    padding: 8px 0; font: 13px/1.55 Consolas, "Cascadia Mono", monospace;
+    max-height: 74vh; overflow: auto;
+  }
+  .step { padding: 10px 18px; border-top: 1px solid var(--line); }
+  .step:first-child { border-top: 0; }
+  .line1 { display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; }
+  .req { font-weight: 700; }
+  .code {
+    font-weight: 700; padding: 1px 8px; border-radius: 999px; font-size: 12px;
+    background: #eef1f5; color: #333;
+  }
+  .code.s2 { background: var(--okbg); color: var(--ok); }
+  .code.s4 { background: var(--errbg); color: var(--err); }
+  .code.s5 { background: var(--warnbg); color: var(--warn); }
+  .note { color: var(--muted); }
+  .kv { margin: 6px 0 0 2px; color: #333; }
+  .kv b { color: var(--accent); font-weight: 600; }
+  .body {
+    margin: 6px 0 0 2px; padding: 8px 10px; background: #f8fafc;
+    border: 1px solid var(--line); border-radius: 8px;
+    white-space: pre-wrap; word-break: break-word; color: #24303f;
+  }
+  .badge {
+    display: inline-block; padding: 2px 9px; border-radius: 999px;
+    font-size: 12px; font-weight: 700;
+  }
+  .badge.ok { background: var(--okbg); color: var(--ok); }
+  .badge.bad { background: var(--errbg); color: var(--err); }
+</style>
+</head>
+<body>
+  <h1>ЛР7 — JWT, RBAC и Rate Limiting</h1>
+  <p class="sub">
+    Страница выполняет реальные запросы к <code>/api/*</code> через API Gateway:
+    JWT-валидация → X-User-Id / X-User-Role → RBAC в сервисе.
+    Все ответы и заголовки <code>X-RateLimit-*</code> — фактические.
+  </p>
+
+  <div class="bar">
+    <button id="run">Выполнить сценарии JWT и RBAC</button>
+    <button id="rate" class="secondary">101 запрос → 429</button>
+    <button id="loginlimit" class="secondary">6 логинов → 429</button>
+    <button id="clear" class="secondary">Очистить</button>
+    <span class="hint" id="hint">Готово к запуску</span>
+  </div>
+
+  <div class="log" id="log"></div>
+
+<script>
+const API = location.origin;
+const logEl = document.getElementById("log");
+const hintEl = document.getElementById("hint");
+let adminToken = sessionStorage.getItem("lr7_admin_token") || null;
+
+const esc = (s) => String(s).replace(/[&<>]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;"}[c]));
+
+function addStep(title, res, note) {
+  const cls = res ? (res.status >= 500 ? "s5" : res.status >= 400 ? "s4" : "s2") : "";
+  const el = document.createElement("div");
+  el.className = "step";
+
+  let html = `<div class="line1"><span class="req">${esc(title)}</span>`;
+  if (res) html += `<span class="code ${cls}">${res.status} ${esc(res.statusText || "")}</span>`;
+  if (note) html += `<span class="note">${esc(note)}</span>`;
+  html += `</div>`;
+
+  if (res && res.headers && Object.keys(res.headers).length) {
+    html += `<div class="kv">` + Object.entries(res.headers)
+      .map(([k, v]) => `<b>${esc(k)}</b>: ${esc(v)}`).join(" &nbsp;|&nbsp; ") + `</div>`;
+  }
+  if (res && res.body !== undefined) {
+    const text = typeof res.body === "string" ? res.body : JSON.stringify(res.body, null, 2);
+    html += `<div class="body">${esc(text)}</div>`;
+  }
+  el.innerHTML = html;
+  logEl.appendChild(el);
+  logEl.scrollTop = logEl.scrollHeight;
+}
+
+async function call(method, path, opts = {}) {
+  const headers = {};
+  if (opts.body !== undefined) headers["Content-Type"] = "application/json";
+  if (opts.token) headers["Authorization"] = "Bearer " + opts.token;
+
+  const started = performance.now();
+  const resp = await fetch(API + path, {
+    method,
+    headers,
+    body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
+  });
+  const ms = Math.round(performance.now() - started);
+  const raw = await resp.text();
+  let body;
+  try { body = JSON.parse(raw); } catch { body = raw; }
+
+  const picked = {};
+  ["x-ratelimit-limit", "x-ratelimit-remaining", "x-ratelimit-reset", "retry-after"]
+    .forEach(h => { const v = resp.headers.get(h); if (v !== null) picked[h] = v; });
+
+  return { status: resp.status, statusText: resp.statusText, headers: picked, body, ms };
+}
+
+function decodeJwt(token) {
+  const payload = token.split(".")[1].replace(/-/g, "+").replace(/_/g, "/");
+  return JSON.parse(atob(payload));
+}
+
+function short(token) {
+  return token.slice(0, 32) + "…" + token.slice(-16);
+}
+
+async function runScenarios() {
+  const btn = document.getElementById("run");
+  btn.disabled = true;
+  hintEl.textContent = "Выполняю сценарии…";
+  logEl.innerHTML = "";
+
+  const suffix = String(Date.now()).slice(-6);
+  const userEmail = `user${suffix}@lab.local`;
+  const adminEmail = `admin${suffix}@lab.local`;
+  const password = "student123";
+
+  try {
+    // 1. Регистрация обычного пользователя
+    addStep(`POST /api/auth/register  (role=user, ${userEmail})`,
+      await call("POST", "/api/auth/register",
+        { body: { email: userEmail, password, role: "user" } }),
+      "plaintext-пароль не хранится: в БД только bcrypt-хеш");
+
+    // 2. Логин пользователя
+    const userLogin = await call("POST", "/api/auth/login",
+      { body: { email: userEmail, password } });
+    addStep(`POST /api/auth/login  (${userEmail})`, userLogin, "JWT выдан");
+    const userToken = userLogin.body.access_token;
+    addStep("JWT payload (decoded, user)", {
+      status: 200, statusText: "OK",
+      body: decodeJwt(userToken),
+    }, "claims: sub / email / role / exp / iss");
+
+    // 3. Регистрация администратора
+    addStep(`POST /api/auth/register  (role=admin, ${adminEmail})`,
+      await call("POST", "/api/auth/register",
+        { body: { email: adminEmail, password, role: "admin" } }));
+
+    // 4. Логин администратора
+    const adminLogin = await call("POST", "/api/auth/login",
+      { body: { email: adminEmail, password } });
+    addStep(`POST /api/auth/login  (${adminEmail})`, adminLogin, "JWT выдан");
+    adminToken = adminLogin.body.access_token;
+    sessionStorage.setItem("lr7_admin_token", adminToken);
+    addStep("JWT payload (decoded, admin)", {
+      status: 200, statusText: "OK",
+      body: decodeJwt(adminToken),
+    }, "role=admin");
+
+    // 5. user пытается создать товар → 403
+    addStep("POST /api/catalog/products  (токен user)",
+      await call("POST", "/api/catalog/products",
+        { token: userToken, body: { name: "Запрещённый товар", price: 100 } }),
+      "RBAC: создание товара только для admin");
+
+    // 6. admin создаёт товар → 201
+    const created = await call("POST", "/api/catalog/products",
+      { token: adminToken, body: { name: `Товар ЛР7 ${suffix}`, price: 1999 } });
+    addStep("POST /api/catalog/products  (токен admin)", created, "RBAC: доступ разрешён");
+
+    // 7. /api/auth/me — заголовки от Gateway
+    addStep("GET /api/auth/me  (токен admin)",
+      await call("GET", "/api/auth/me", { token: adminToken }),
+      "сервис доверяет X-User-Id / X-User-Role от шлюза");
+
+    // 8. Без токена → 401
+    addStep("GET /api/catalog/products  (без токена)",
+      await call("GET", "/api/catalog/products?limit=1"),
+      "Gateway: отсутствует Authorization: Bearer");
+
+    // 9. Поддельный токен → 401
+    addStep("GET /api/catalog/products  (поддельный токен)",
+      await call("GET", "/api/catalog/products?limit=1",
+        { token: "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJoYWNrZXIiLCJyb2xlIjoiYWRtaW4ifQ.forged" }),
+      "Gateway: подпись не совпадает");
+
+    // 10. Просмотр товаров с валидным токеном → 200
+    addStep("GET /api/catalog/products?limit=1  (токен admin)",
+      await call("GET", "/api/catalog/products?limit=1", { token: adminToken }));
+
+    hintEl.textContent = "Сценарии выполнены";
+  } catch (e) {
+    addStep("Ошибка выполнения", { status: 0, statusText: String(e), body: String(e) });
+    hintEl.textContent = "Ошибка";
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+async function runRateLimit() {
+  if (!adminToken) {
+    hintEl.textContent = "Сначала выполните сценарии — нужен токен admin";
+    return;
+  }
+  const btn = document.getElementById("rate");
+  btn.disabled = true;
+  hintEl.textContent = "Отправляю запросы…";
+  logEl.innerHTML = "";
+
+  let first429 = null, last = null;
+  const limit = 130;
+  try {
+    for (let i = 1; i <= limit; i++) {
+      const res = await call("GET", "/api/catalog/products?limit=1", { token: adminToken });
+      last = res;
+      if (res.status === 429) { first429 = i; break; }
+    }
+    if (first429) {
+      addStep(`429 получен на запросе №${first429}`, last,
+        "X-RateLimit-Remaining: 0, Retry-After указывает паузу");
+    } else {
+      addStep(`429 не получен за ${limit} запросов`, last,
+        "проверьте RATE_LIMIT_MAX / RATE_LIMIT_WINDOW");
+    }
+    hintEl.textContent = first429 ? `429 на запросе №${first429}` : "429 не получен";
+  } catch (e) {
+    addStep("Ошибка выполнения", { status: 0, statusText: String(e), body: String(e) });
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+async function runLoginLimit() {
+  const btn = document.getElementById("loginlimit");
+  btn.disabled = true;
+  hintEl.textContent = "Проверяю строгий лимит логина…";
+  logEl.innerHTML = "";
+
+  try {
+    for (let i = 1; i <= 6; i++) {
+      const res = await call("POST", "/api/auth/login",
+        { body: { email: `nobody${Date.now()}@lab.local`, password: "wrong-password" } });
+      addStep(`Попытка входа №${i} (неверный пароль)`, res,
+        res.status === 429 ? "сработала политика 5 попыток / 15 минут" : "неверные учётные данные");
+      if (res.status === 429) break;
+    }
+    hintEl.textContent = "6-я попытка — 429";
+  } catch (e) {
+    addStep("Ошибка выполнения", { status: 0, statusText: String(e), body: String(e) });
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+document.getElementById("run").addEventListener("click", runScenarios);
+document.getElementById("rate").addEventListener("click", runRateLimit);
+document.getElementById("loginlimit").addEventListener("click", runLoginLimit);
+document.getElementById("clear").addEventListener("click", () => {
+  logEl.innerHTML = "";
+  hintEl.textContent = "Готово к запуску";
+});
+</script>
+</body>
+</html>

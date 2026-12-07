@@ -1,0 +1,60 @@
+global:
+  scrape_interval: 5s
+  evaluation_interval: 15s
+
+scrape_configs:
+  - job_name: prometheus
+    static_configs:
+      - targets: ["localhost:9090"]
+
+  # HTTP-сервисы: /metrics отдаёт middleware observability.py
+  - job_name: api-gateway
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["api-gateway:8000"]
+
+  - job_name: auth
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["auth:8000"]
+
+  - job_name: catalog-1
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["catalog-1:8001"]
+
+  - job_name: catalog-2
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["catalog-2:8002"]
+
+  - job_name: order
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["order:8000"]
+
+  - job_name: order-es
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["order-es:8000"]
+
+  - job_name: analytics
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["analytics:8000"]
+
+  - job_name: graphql-gateway
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["graphql-gateway:8000"]
+
+  # Сервисы без HTTP-сервера: prometheus_client.start_http_server()
+  - job_name: payment
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["payment:9101"]
+
+  - job_name: notification
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["notification:9102"]
