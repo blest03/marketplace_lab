@@ -1,149 +1,167 @@
-# Marketplace Lab — ЛР2–ЛР6
+# Платформа аренды недвижимости
 
-Микросервисный прототип маркетплейса: Auth + Catalog ×2 + Order + Payment + Notification
-+ GraphQL Gateway + Nginx + Consul + RabbitMQ + Kafka + Event-Sourced Order + Analytics.
+Курсовой проект по дисциплине «Архитектура информационных систем»:
+микросервисная платформа, в которой арендатор находит жильё, подаёт заявку,
+проходит проверку документов, оплачивает депозит и получает подтверждение
+аренды. Стенд развивает лабораторную архитектуру `marketplace_lab` (Auth,
+Gateway, RabbitMQ, Kafka, Consul, Prometheus/Grafana/Loki/Jaeger) и добавляет
+прикладные сервисы аренды.
 
-## Запуск
+**Авторы:** Мацуков М.В., Верховцева Е.А. (группа 8И42).
+**Проверил:** Нагзина Джуанита. Томск, 2026.
 
-    docker compose up --build -d
+## Что демонстрирует проект
 
-Проверить, что всё поднялось:
+| Архитектурный акцент | Где смотреть |
+|---|---|
+| **Saga (оркестрация)** | `booking_service/main.py`: заявка → документы → депозит → подтверждение, компенсации `booking.cancelled` |
+| **Circuit Breaker** | `document_service/main.py` (внешний реестр ЕГРН), `booking_service/main.py` (Document), `payment_service` gRPC-клиент |
+| **CQRS** | `listing_service` — write-модель и Kafka; `search_service` — read-модель и инвертированный индекс; `analytics_service` — агрегаты |
+| **Event Sourcing** | `booking_es_service`: append-only Event Store, rehydration, проекция чтения |
+| **API Gateway** | `api_gateway/main.py`: JWT, RBAC, rate limiting, публичные GET, failover |
+| **Observability** | JSON-логи → Loki, метрики → Prometheus/Grafana, трейсы → Jaeger |
 
-    docker compose ps
+## Быстрый старт
 
-Остановить:
+```bash
+cd marketplace_lab
+docker compose up -d --build     # первый запуск собирает образы
+docker compose ps                # все контейнеры Up / Healthy
+```
 
-    docker compose down
+Остановка:
 
-## Адреса
+```bash
+docker compose down              # данные в памяти и volume сохраняются согласно compose
+```
 
-| Компонент            | Адрес                                   |
-|----------------------|-----------------------------------------|
-| Nginx (API Gateway)  | http://localhost                        |
-| Swagger-индекс       | http://localhost/api-docs               |
-| GraphQL (Apollo)     | http://localhost/graphql                |
-| Consul UI            | http://localhost:8500                   |
-| RabbitMQ Management  | http://localhost:15672 (guest/guest)    |
-| Kafka UI             | http://localhost:8090                   |
-| Payment gRPC         | localhost:50051                         |
+Секреты и лимиты — в `.env` (файл не коммитится):
 
-Наружу проброшен только Nginx; Auth/Catalog/Order доступны исключительно через Gateway.
+```
+JWT_SECRET=...
+RATE_LIMIT_MAX=1000
+RATE_LIMIT_WINDOW=900
+LOGIN_RATE_LIMIT_MAX=100
+```
 
-## Что реализовано по лабораторным
+## Адреса стенда
 
-### ЛР2 — Auth, Catalog, Consul, Gateway, балансировка
+| Компонент | Адрес |
+|---|---|
+| SPA-клиент (Nginx) | http://localhost |
+| Индекс Swagger | http://localhost/api-docs |
+| Auth Service | http://localhost/api/auth/docs |
+| Listing Catalog | http://localhost/api/listings/docs |
+| Search Service | http://localhost/api/search/docs |
+| Booking Service | http://localhost/api/applications/docs |
+| Document Service | http://localhost/api/documents/docs |
+| Booking Event Store | http://localhost/api/es/docs |
+| Analytics Service | http://localhost/api/analytics/docs |
+| Grafana | http://localhost:3000 (admin/admin) |
+| Jaeger | http://localhost:16686 |
+| Prometheus | http://localhost:9090 |
+| Consul UI | http://localhost:8500 |
+| RabbitMQ UI | http://localhost:15672 (guest/guest) |
+| Kafka UI | http://localhost:8090 |
+| Registry stub (ЕГРН) | http://localhost:8010 |
 
-- **Auth**: `POST /register`, `POST /login` (JWT), защищённый `GET /me` (401 без токена).
-- **Catalog**: полный CRUD (`POST/GET/PUT/DELETE /products`), `instance_id` в каждом ответе.
-- **Два инстанса** `catalog-1` и `catalog-2` с общим хранилищем на Docker-volume
-  (`catalog_data`), поэтому CRUD-операции, попавшие на разные инстансы через
-  балансировщик, остаются консистентными.
-- **Consul**: саморегистрация при старте и дерегистрация при остановке.
-- **Балансировка и failover**: API Gateway чередует `catalog-1`/`catalog-2`
-  (`CATALOG_URLS`) и при `ConnectError` повторяет запрос на другом инстансе.
-  Проверка: `docker stop catalog-1` → 20/20 запросов к каталогу успешны.
-- Поддерживаются и `/api/auth/*`, `/api/catalog/*`, и алиасы `/auth/*`, `/catalog/*`.
+Наружу проброшены только Nginx, инфраструктурные UI, registry-stub и gRPC-порт
+Payment (`50051`). Бизнес-сервисы доступны исключительно через Gateway.
 
-### ЛР3 — REST + GraphQL Gateway
+## Роли и пользовательский сценарий
 
-- GraphQL-схема: `User`, `Order`, `OrderItem`, `Product` с описаниями полей.
-- `ordersByUserId` / `userById` реально агрегируют данные: Order Service → Catalog Service.
-- Batch-загрузка товаров через DataLoader (без N+1).
-- OpenAPI/Swagger UI у каждого REST-сервиса, индекс — `/api-docs`.
-- Apollo Sandbox и introspection доступны на `GET /graphql` (в браузере).
+Роли Auth: `tenant` (арендатор), `landlord` (арендодатель), `admin`.
 
-### ЛР4 — Saga на RabbitMQ
+1. Арендатор ищет жильё на главной странице (поиск идёт в read-модель Search).
+2. Открывает карточку и подаёт заявку с набором документов.
+3. Booking резервирует объявление, проверяет документы и запускает депозит.
+4. После успешного депозита заявка становится `CONFIRMED`, объявление — `RENTED`.
+5. Арендодатель публикует объявление через «Сдать жильё»: запись попадает в
+   Listing и через Kafka `listing-events` появляется в поиске (CQRS).
 
-- Order публикует `OrderCreated`; Payment подписывается и отвечает
-  `PaymentCompleted` или `PaymentFailed`; Order обновляет статус.
-- Компенсация: при `PaymentFailed` заказ переходит в `CANCELLED` и публикуется
-  `OrderCancelled`.
-- Notification подписан на `PaymentCompleted` и `OrderCancelled`, пишет в лог
-  «Отправлено уведомление клиенту».
-- Проверка: `POST /api/orders/orders` (`forceFailure: true` → `CANCELLED`).
-
-### ЛР5 — gRPC + Circuit Breaker
-
-- Контракт `payment.proto`: `PaymentService/CheckPaymentStatus` + `simulate_failure`.
-- Код генерируется при сборке образа (`grpc_tools.protoc`).
-- gRPC-клиент Order обёрнут в `pybreaker` (`fail_max=5`, `reset_timeout=10s`).
-- Fallback при `OPEN`: `200 {"status":"PROCESSING","message":"Платежная система временно недоступна, попробуйте позже"}`.
-- Состояния: `GET /api/orders/circuit/state`, диагностический вызов
-  `GET /api/orders/check-payment/{id}?simulate_failure=true|false`.
-
-### ЛР6 — CQRS + Event Sourcing
-
-- Event Store: `eventId`, `orderId`, `eventType`, `payload`, `timestamp`, `version`.
-- Write Side: `POST /api/es/orders`, `POST /api/es/orders/{id}/pay`,
-  `POST /api/es/orders/{id}/cancel` — состояние восстанавливается rehydration-функцией,
-  проверяются бизнес-правила, команды только добавляют события.
-- Read Side: read-модель обновляется асинхронно, `GET /api/es/orders/{id}` читает
-  только из неё; `GET /api/es/orders/{id}/state` показывает rehydrated-состояние.
-- Проекция восстанавливается из Event Store при старте, а события в Kafka
-  публикуются с ключом `orderId` (порядок команд для одного заказа гарантирован).
-- Конкурентные команды защищены проверкой `version` (409 Conflict).
-- События публикуются в Kafka-топик `orders-events` (3 партиции).
-- Analytics Service подписан на Kafka и отдаёт `GET /api/analytics/summary`
-  (заказы, суммы, статусы, средний чек, счётчики типов событий).
+Демо-аккаунты не зашиты: пользователь регистрируется на странице входа.
 
 ## Проверка
 
-    curl http://localhost/api/auth/health
-    curl http://localhost/api/catalog/health
-    curl http://localhost/api/orders/health
-    curl http://localhost/api/es/health
-    curl http://localhost/api/analytics/health
-
-    # Балансировка: instance_id чередуется
-    curl http://localhost/api/catalog/products
-
-    # Регистрация / логин
-    curl -X POST http://localhost/api/auth/register -H "Content-Type: application/json" -d "{\"email\":\"demo@example.com\",\"password\":\"demo123\"}"
-    curl -X POST http://localhost/api/auth/login    -H "Content-Type: application/json" -d "{\"email\":\"demo@example.com\",\"password\":\"demo123\"}"
-
-    # Saga
-    curl -X POST http://localhost/api/orders/orders -H "Content-Type: application/json" -d "{\"userId\":\"u1\",\"items\":[{\"productId\":1,\"quantity\":1}],\"totalAmount\":50}"
-
-    # Circuit Breaker
-    curl http://localhost/api/orders/circuit/state
-
-    # Event Sourcing
-    curl -X POST http://localhost/api/es/orders -H "Content-Type: application/json" -d "{\"userId\":\"u1\",\"items\":[{\"productId\":1,\"quantity\":1}],\"totalAmount\":100}"
-    curl http://localhost/api/es/orders/1003/events
-    curl http://localhost/api/es/orders/1003/state
-    curl http://localhost/api/analytics/summary
-
-## Примечания
-
-- Данные каталога хранятся в общем JSON-файле на volume `catalog_data`
-  (атомарная запись + `flock`), поэтому оба инстанса видят одинаковые товары.
-- Очереди/топики и логи сервисов удобно смотреть в RabbitMQ UI и Kafka UI
-  (`docker compose logs order payment notification analytics`).
-
-### ЛР8 — Observability
-
-- Все сервисы инструментированы общим модулем `observability.py`: JSON-логи
-  (`service_name`, `level`, `trace_id`), метрики Prometheus и трейсы
-  OpenTelemetry → Jaeger через OTLP/HTTP.
-- Grafana (`http://localhost:3000`): источники Prometheus/Loki/Jaeger,
-  технический и бизнес-дашборды; логи — через Explore (Loki).
-
-### ЛР9 — интеграция, E2E и нагрузка
+Health-эндпоинты публичны, остальные операции требуют JWT:
 
 ```bash
-# Автоматический E2E (7 шагов, без ручных действий)
-python tests/e2e_lr9.py
-
-# Нагрузочный тест k6 (20 → 50 → 100 VU, 2,5 минуты)
-docker run --rm --network marketplace_lab_marketplace_net \
-  -v "$PWD:/scripts" -w /scripts grafana/k6 run tests/load/k6_lr9.js
-
-# Отказоустойчивость: остановить один инстанс каталога
-docker stop catalog-1
-python tests/failover_lr9.py
-docker start catalog-1
+curl http://localhost/api/auth/health
+curl http://localhost/api/listings/health
+curl http://localhost/api/search/health
+curl http://localhost/api/applications/health
+curl http://localhost/api/documents/health
+curl http://localhost/api/analytics/health
+curl http://localhost/api/es/health
 ```
 
-Подробности — `ARCHITECTURE.md`; логи и скриншоты — `artifacts/`.
-Результаты k6: 29 285 запросов, 194 RPS, 0 % ошибок, p50 180 мс,
-p95 446 мс, p99 541 мс. Failover: 20/20 успешных запросов к `catalog-2`.
+Полный автоматический E2E (позитивный сценарий, три негативных, CQRS, ES,
+аналитика):
+
+```bash
+python tests/e2e_coursework.py
+```
+
+Результат сохраняется в `artifacts/coursework/e2e_results.json`.
+
+Полезные ручные проверки:
+
+```bash
+# Каталог и поиск (публично)
+curl "http://localhost/api/listings?status=AVAILABLE"
+curl "http://localhost/api/search?q=Томск&type=apartment&status=AVAILABLE"
+
+# Состояние предохранителя документооборота
+curl http://localhost/api/documents/circuit/state
+
+# Переключение режима внешнего реестра: ok | fail | reject | slow
+curl -X POST http://localhost:8010/control -H "Content-Type: application/json" -d "{\"mode\":\"fail\"}"
+curl -X POST http://localhost:8010/control -H "Content-Type: application/json" -d "{\"mode\":\"ok\"}"
+
+# Сброс предохранителя после восстановления реестра
+curl -X POST http://localhost/api/documents/circuit/reset
+```
+
+## Негативные сценарии
+
+| Сценарий | Как воспроизвести | Ожидаемое поведение |
+|---|---|---|
+| Отказ депозита | заявка с `forceFailure: true` | `deposit.failed` → компенсация `booking.cancelled` → заявка `CANCELLED`, объявление `AVAILABLE` |
+| Недействительный документ | `documentIds` содержит `invalid` | реестр отклоняет → `REJECTED`, объявление возвращается в `AVAILABLE` |
+| Недоступность реестра | registry-stub в режиме `fail`, 3 проверки | Circuit Breaker `OPEN`, заявка `DOCUMENTS_PENDING`, объявление `RESERVED`; после `circuit/reset` и `retry-documents` — `CONFIRMED`/`RENTED` |
+| Недоступность Document | остановить контейнер `document` | Booking не отменяет заявку, а оставляет её в `DOCUMENTS_PENDING` для повтора |
+
+## Структура репозитория
+
+```
+auth_service/            JWT, роли, регистрация
+listing_service/         write-модель объявлений, Kafka producer, reserve/release
+search_service/          CQRS read-модель, инвертированный индекс
+booking_service/         Saga-оркестратор, компенсации, RabbitMQ, gRPC
+document_service/        проверка документов, Circuit Breaker внешнего реестра
+registry_stub_service/   эмуляция ЕГРН (ok/fail/reject/slow)
+payment_service/         депозит по RabbitMQ, gRPC CheckPaymentStatus
+booking_es_service/      Event Sourcing и проекция заявок
+notification_service/    уведомления по событиям Saga
+analytics_service/       CQRS-агрегаты по Kafka
+api_gateway/             маршрутизация, JWT, RBAC, rate limit, failover
+frontend/                SPA без сборки (HTML/CSS/JS)
+nginx/                   входная точка и раздача SPA
+grafana/, prometheus.yml observability
+tests/e2e_coursework.py  сквозной автотест
+docs/diagrams/           исходники диаграмм (SVG/HTML)
+ARCHITECTURE.md          архитектурное описание
+```
+
+Лабораторные сервисы прошлых работ (`catalog_service`, `order_service`,
+`order_es_service`, `graphql_gateway`) сохранены в репозитории, но не входят в
+текущий compose-профиль.
+
+## Ограничения стенда
+
+- Хранилища сервисов в памяти или в JSON-файлах на volume: после пересоздания
+  контейнеров данные могут быть потеряны.
+- Jaeger хранит трейсы в памяти (`SPAN_STORAGE_TYPE=memory`).
+- Registry stub — учебная эмуляция ЕГРН, а не реальная интеграция.
+- Rate limit подобран под демонстрацию и E2E; для продакшена нужны другие
+  значения и хранение счётчиков в Redis.
