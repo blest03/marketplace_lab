@@ -8,7 +8,7 @@ Auth Service (ЛР7) — регистрация, аутентификация, �
 JWT claims:
   sub   — идентификатор пользователя (UUID)
   email — e-mail пользователя
-  role  — роль: user | admin
+  role  — роль: tenant | landlord | admin
   iat   — время выпуска
   exp   — срок действия
   iss   — издатель токена (auth-service)
@@ -124,7 +124,8 @@ instrument_fastapi(app, SERVICE_NAME)
 class RegisterIn(BaseModel):
     email: str = Field(..., min_length=3, description="E-mail пользователя")
     password: str = Field(..., min_length=6, description="Пароль, минимум 6 символов")
-    role: Literal["user", "admin"] = Field("user", description="Роль: user или admin")
+    role: Literal["tenant", "landlord", "admin"] = Field(
+        "tenant", description="Роль: tenant (арендатор), landlord (арендодатель), admin")
 
 
 class LoginIn(BaseModel):

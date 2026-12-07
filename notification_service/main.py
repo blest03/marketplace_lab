@@ -1,6 +1,13 @@
 """
-Notification Service — слушает PaymentCompleted и OrderCancelled.
-На каждое событие логирует «Отправлено уведомление клиенту».
+Notification Service — уведомления по событиям Saga аренды.
+
+Слушает RabbitMQ:
+  * booking.confirmed  → арендатору и арендодателю: заявка подтверждена;
+  * booking.cancelled  → компенсация: заявка отменена, объявление снова доступно;
+  * deposit.failed     → арендатору: депозит не прошёл.
+
+В реальной системе здесь были бы e-mail/SMS/push-провайдеры; в стенде
+уведомления фиксируются в структурированных логах (Loki).
 """
 
 import os
@@ -14,9 +21,10 @@ from opentelemetry import trace
 from observability import setup, start_metrics_server, extract_amqp
 
 RABBITMQ_URL = os.getenv("RABBITMQ_URL", "amqp://guest:guest@rabbitmq:5672/%2F")
-EXCHANGE = "marketplace_events"
-QUEUE_COMPLETED = "notification_service.payment_completed"
-QUEUE_CANCELLED = "notification_service.order_cancelled"
+EXCHANGE = "rental_events"
+QUEUE_CONFIRMED = "notification_service.booking_confirmed"
+QUEUE_CANCELLED = "notification_service.booking_cancelled"
+QUEUE_DEPOSIT_FAILED = "notification_service.deposit_failed"
 
 logging.basicConfig(level=logging.INFO,
                     format="%(asctime)s [%(levelname)s] [notification] %(message)s")
@@ -33,7 +41,7 @@ def _params() -> pika.URLParameters:
     return p
 
 
-def on_completed(ch, method, properties, body):
+def on_confirmed(ch, method, properties, body):
     ctx = extract_amqp(properties.headers)
     with trace.get_tracer("notification-service").start_as_current_span(
         "send_notification", context=ctx
@@ -41,15 +49,14 @@ def on_completed(ch, method, properties, body):
         try:
             ev = json.loads(body)
         except Exception as e:
-            log.error("Bad PaymentCompleted: %s", e)
+            log.error("Bad BookingConfirmed: %s", e)
             ch.basic_nack(delivery_tag=method.delivery_tag, requeue=False)
             return
-        span.set_attribute("order.id", str(ev.get("orderId")))
-        span.set_attribute("notification.type", "payment_completed")
-        log.info("Received PaymentCompleted orderId=%s transactionId=%s",
-                 ev.get("orderId"), ev.get("transactionId"))
-        log.info("Отправлено уведомление клиенту: оплата по заказу %s прошла успешно",
-                 ev.get("orderId"))
+        span.set_attribute("application.id", str(ev.get("applicationId")))
+        span.set_attribute("notification.type", "booking_confirmed")
+        log.info("Уведомление арендатору %s: заявка %s подтверждена, "
+                 "объявление %s переходит в RENTED",
+                 ev.get("tenantId"), ev.get("applicationId"), ev.get("listingId"))
         ch.basic_ack(delivery_tag=method.delivery_tag)
 
 
@@ -61,15 +68,33 @@ def on_cancelled(ch, method, properties, body):
         try:
             ev = json.loads(body)
         except Exception as e:
-            log.error("Bad OrderCancelled: %s", e)
+            log.error("Bad BookingCancelled: %s", e)
             ch.basic_nack(delivery_tag=method.delivery_tag, requeue=False)
             return
-        span.set_attribute("order.id", str(ev.get("orderId")))
-        span.set_attribute("notification.type", "order_cancelled")
-        log.info("Received OrderCancelled orderId=%s reason=%s",
-                 ev.get("orderId"), ev.get("reason"))
-        log.info("Отправлено уведомление клиенту: заказ %s отменён (причина: %s)",
-                 ev.get("orderId"), ev.get("reason"))
+        span.set_attribute("application.id", str(ev.get("applicationId")))
+        span.set_attribute("notification.type", "booking_cancelled")
+        log.info("Уведомление арендатору %s: заявка %s отменена, "
+                 "объявление %s снова AVAILABLE (причина: %s)",
+                 ev.get("tenantId"), ev.get("applicationId"),
+                 ev.get("listingId"), ev.get("reason"))
+        ch.basic_ack(delivery_tag=method.delivery_tag)
+
+
+def on_deposit_failed(ch, method, properties, body):
+    ctx = extract_amqp(properties.headers)
+    with trace.get_tracer("notification-service").start_as_current_span(
+        "send_notification", context=ctx
+    ) as span:
+        try:
+            ev = json.loads(body)
+        except Exception as e:
+            log.error("Bad DepositFailed: %s", e)
+            ch.basic_nack(delivery_tag=method.delivery_tag, requeue=False)
+            return
+        span.set_attribute("application.id", str(ev.get("applicationId")))
+        span.set_attribute("notification.type", "deposit_failed")
+        log.info("Уведомление арендатору: депозит по заявке %s не прошёл (%s)",
+                 ev.get("applicationId"), ev.get("reason"))
         ch.basic_ack(delivery_tag=method.delivery_tag)
 
 
@@ -80,19 +105,24 @@ def main():
             ch = conn.channel()
             ch.exchange_declare(exchange=EXCHANGE, exchange_type="topic", durable=True)
 
-            ch.queue_declare(queue=QUEUE_COMPLETED, durable=True)
-            ch.queue_bind(exchange=EXCHANGE, queue=QUEUE_COMPLETED,
-                          routing_key="payment.completed")
+            ch.queue_declare(queue=QUEUE_CONFIRMED, durable=True)
+            ch.queue_bind(exchange=EXCHANGE, queue=QUEUE_CONFIRMED,
+                          routing_key="booking.confirmed")
 
             ch.queue_declare(queue=QUEUE_CANCELLED, durable=True)
             ch.queue_bind(exchange=EXCHANGE, queue=QUEUE_CANCELLED,
-                          routing_key="order.cancelled")
+                          routing_key="booking.cancelled")
+
+            ch.queue_declare(queue=QUEUE_DEPOSIT_FAILED, durable=True)
+            ch.queue_bind(exchange=EXCHANGE, queue=QUEUE_DEPOSIT_FAILED,
+                          routing_key="deposit.failed")
 
             ch.basic_qos(prefetch_count=1)
-            ch.basic_consume(queue=QUEUE_COMPLETED, on_message_callback=on_completed)
+            ch.basic_consume(queue=QUEUE_CONFIRMED, on_message_callback=on_confirmed)
             ch.basic_consume(queue=QUEUE_CANCELLED, on_message_callback=on_cancelled)
-            log.info("Notification consumer started (queues: %s, %s)",
-                     QUEUE_COMPLETED, QUEUE_CANCELLED)
+            ch.basic_consume(queue=QUEUE_DEPOSIT_FAILED,
+                             on_message_callback=on_deposit_failed)
+            log.info("Notification consumer started")
             ch.start_consuming()
         except Exception as e:
             log.warning("Connection error: %s; retry in 5s", e)

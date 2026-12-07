@@ -87,6 +87,39 @@ ORDERS_CANCELLED = Counter(
     "orders_cancelled_total", "Number of cancelled orders", ["service"]
 )
 
+# ---------- Бизнес-метрики платформы аренды ----------
+LISTINGS_CREATED = Counter(
+    "listings_created_total", "Number of created listings", ["service"]
+)
+LISTINGS_UPDATED = Counter(
+    "listings_updated_total", "Number of updated listings", ["service"]
+)
+APPLICATIONS_CREATED = Counter(
+    "applications_created_total", "Number of created rental applications", ["service"]
+)
+APPLICATIONS_CONFIRMED = Counter(
+    "applications_confirmed_total", "Number of confirmed rental applications", ["service"]
+)
+APPLICATIONS_REJECTED = Counter(
+    "applications_rejected_total", "Number of rejected rental applications", ["service"]
+)
+APPLICATIONS_CANCELLED = Counter(
+    "applications_cancelled_total", "Number of cancelled rental applications", ["service"]
+)
+DEPOSITS_COMPLETED = Counter(
+    "deposits_completed_total", "Number of successfully charged deposits", ["service"]
+)
+DEPOSITS_FAILED = Counter(
+    "deposits_failed_total", "Number of failed deposits", ["service"]
+)
+DOCUMENT_CHECKS = Counter(
+    "document_checks_total", "Number of document verification checks", ["service", "result"]
+)
+CIRCUIT_STATE_CHANGES = Counter(
+    "circuit_state_changes_total", "Circuit breaker state transitions",
+    ["service", "breaker", "state"],
+)
+
 
 # ---------- JSON-логирование ----------
 class JsonFormatter(logging.Formatter):

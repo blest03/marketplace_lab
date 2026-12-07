@@ -1,10 +1,15 @@
 """
-Payment Service
-  ЛР4: консьюмер RabbitMQ (Saga).
-  ЛР5: gRPC-сервер CheckPaymentStatus на :50051 — параллельно.
+Payment / Deposit Service.
 
-simulate_failure=true → context.abort(UNAVAILABLE) — чтобы Circuit Breaker
-на стороне Order зафиксировал ошибку и перешёл в OPEN.
+Два интерфейса:
+  * асинхронный RabbitMQ-консьюмер: deposit.requested → deposit.completed /
+    deposit.failed (используется Saga заявки);
+  * синхронный gRPC CheckPaymentStatus (:50051) — проверка статуса депозита
+    из Booking Service (демонстрация gRPC и Circuit Breaker на клиенте).
+
+Сервис идемпотентен по applicationId на уровне бизнес-операции: повторная
+доставка сообщения не создаёт второй депозит (в стенде — проверка статуса
+на стороне Booking).
 """
 
 import os
@@ -31,12 +36,14 @@ from observability import (
     amqp_headers,
     PAYMENTS_COMPLETED,
     PAYMENTS_FAILED,
+    DEPOSITS_COMPLETED,
+    DEPOSITS_FAILED,
 )
 
 RABBITMQ_URL = os.getenv("RABBITMQ_URL", "amqp://guest:guest@rabbitmq:5672/%2F")
-EXCHANGE     = "marketplace_events"
-QUEUE        = "payment_service.order_created"
-GRPC_PORT    = int(os.getenv("GRPC_PORT", "50051"))
+EXCHANGE = "rental_events"
+QUEUE = "payment_service.deposit_requested"
+GRPC_PORT = int(os.getenv("GRPC_PORT", "50051"))
 
 logging.basicConfig(level=logging.INFO,
                     format="%(asctime)s [%(levelname)s] [payment] %(message)s")
@@ -49,35 +56,35 @@ start_metrics_server(9101)
 # ============ gRPC server ============
 
 class PaymentServicer(payment_pb2_grpc.PaymentServiceServicer):
-    """Реализация CheckPaymentStatus."""
-
     def CheckPaymentStatus(self, request, context):
         ctx = extract_grpc(dict(context.invocation_metadata() or []))
         with trace.get_tracer("payment-service").start_as_current_span(
-            "process_payment", context=ctx
+            "process_deposit", context=ctx
         ) as span:
-            span.set_attribute("order.id", str(request.order_id))
-            span.set_attribute("order.amount", float(request.amount))
-            log.info("[gRPC] CheckPaymentStatus order_id=%s amount=%s simulate_failure=%s",
+            span.set_attribute("application.id", str(request.order_id))
+            span.set_attribute("deposit.amount", float(request.amount))
+            log.info("[gRPC] CheckPaymentStatus application=%s amount=%s simulate_failure=%s",
                      request.order_id, request.amount, request.simulate_failure)
 
-            if request.simulate_failure or request.amount < 0:
+            if request.simulate_failure or request.amount <= 0:
                 reason = ("Simulated failure" if request.simulate_failure
-                          else "Negative amount")
+                          else "Deposit amount must be positive")
                 PAYMENTS_FAILED.labels(service="payment-service").inc()
-                span.set_attribute("payment.status", "FAILED")
-                log.error("[gRPC] Payment failed, aborting with UNAVAILABLE: %s", reason)
+                DEPOSITS_FAILED.labels(service="payment-service").inc()
+                span.set_attribute("deposit.status", "FAILED")
+                log.error("[gRPC] Deposit failed: %s", reason)
                 context.abort(grpc.StatusCode.UNAVAILABLE, reason)
 
             tx = str(uuid.uuid4())
             PAYMENTS_COMPLETED.labels(service="payment-service").inc()
-            span.set_attribute("payment.status", "SUCCESS")
+            DEPOSITS_COMPLETED.labels(service="payment-service").inc()
+            span.set_attribute("deposit.status", "SUCCESS")
             span.set_attribute("transaction.id", tx)
             log.info("[gRPC] Returning SUCCESS tx=%s", tx)
             return payment_pb2.PaymentResponse(
                 transaction_id=tx,
                 status="SUCCESS",
-                message=f"Payment for order {request.order_id} processed",
+                message=f"Deposit for application {request.order_id} processed",
             )
 
 
@@ -90,7 +97,7 @@ def start_grpc_server():
     return server
 
 
-# ============ RabbitMQ consumer (ЛР4, не меняем) ============
+# ============ RabbitMQ consumer (Saga) ============
 
 def _params() -> pika.URLParameters:
     p = pika.URLParameters(RABBITMQ_URL)
@@ -103,7 +110,7 @@ def _publish(ch, routing_key: str, payload: dict) -> None:
     ch.basic_publish(
         exchange=EXCHANGE,
         routing_key=routing_key,
-        body=json.dumps(payload),
+        body=json.dumps(payload, ensure_ascii=False),
         properties=pika.BasicProperties(
             delivery_mode=2, content_type="application/json",
             headers=amqp_headers(),
@@ -114,40 +121,43 @@ def _publish(ch, routing_key: str, payload: dict) -> None:
 def on_message(ch, method, properties, body):
     ctx = extract_amqp(properties.headers)
     with trace.get_tracer("payment-service").start_as_current_span(
-        "process_order_created", context=ctx
+        "process_deposit_requested", context=ctx
     ) as span:
         try:
             event = json.loads(body)
-            order_id = event["orderId"]
-            total = float(event.get("totalAmount", 0))
+            app_id = str(event["applicationId"])
+            amount = float(event.get("amount", 0))
             force = bool(event.get("forceFailure", False))
         except Exception as e:
             log.error("Bad message: %s", e)
             ch.basic_nack(delivery_tag=method.delivery_tag, requeue=False)
             return
 
-        span.set_attribute("order.id", str(order_id))
-        span.set_attribute("order.amount", total)
-        log.info("Received OrderCreated orderId=%s totalAmount=%s forceFailure=%s",
-                 order_id, total, force)
+        span.set_attribute("application.id", app_id)
+        span.set_attribute("deposit.amount", amount)
+        log.info("Received DepositRequested application=%s amount=%s forceFailure=%s",
+                 app_id, amount, force)
         now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
-        if total < 0 or force:
-            reason = "Negative amount" if total < 0 else "Simulated failure"
+        if amount <= 0 or force:
+            reason = ("Deposit amount must be positive" if amount <= 0
+                      else "Simulated deposit failure")
             PAYMENTS_FAILED.labels(service="payment-service").inc()
-            span.set_attribute("payment.status", "FAILED")
-            _publish(ch, "payment.failed",
-                     {"orderId": order_id, "reason": reason, "failedAt": now})
-            log.error("Payment failed orderId=%s reason=%s", order_id, reason)
+            DEPOSITS_FAILED.labels(service="payment-service").inc()
+            span.set_attribute("deposit.status", "FAILED")
+            _publish(ch, "deposit.failed", {
+                "applicationId": app_id, "reason": reason, "failedAt": now})
+            log.error("Deposit failed application=%s reason=%s", app_id, reason)
         else:
             tx = str(uuid.uuid4())
             PAYMENTS_COMPLETED.labels(service="payment-service").inc()
-            span.set_attribute("payment.status", "SUCCESS")
+            DEPOSITS_COMPLETED.labels(service="payment-service").inc()
+            span.set_attribute("deposit.status", "SUCCESS")
             span.set_attribute("transaction.id", tx)
-            _publish(ch, "payment.completed",
-                     {"orderId": order_id, "transactionId": tx,
-                      "amount": total, "completedAt": now})
-            log.info("Published PaymentCompleted orderId=%s transactionId=%s", order_id, tx)
+            _publish(ch, "deposit.completed", {
+                "applicationId": app_id, "transactionId": tx,
+                "amount": amount, "completedAt": now})
+            log.info("Deposit completed application=%s tx=%s", app_id, tx)
 
         ch.basic_ack(delivery_tag=method.delivery_tag)
 
@@ -159,7 +169,8 @@ def run_rabbitmq_consumer():
             ch = conn.channel()
             ch.exchange_declare(exchange=EXCHANGE, exchange_type="topic", durable=True)
             ch.queue_declare(queue=QUEUE, durable=True)
-            ch.queue_bind(exchange=EXCHANGE, queue=QUEUE, routing_key="order.created")
+            ch.queue_bind(exchange=EXCHANGE, queue=QUEUE,
+                          routing_key="deposit.requested")
             ch.basic_qos(prefetch_count=1)
             ch.basic_consume(queue=QUEUE, on_message_callback=on_message)
             log.info("RabbitMQ consumer started, queue=%s", QUEUE)
