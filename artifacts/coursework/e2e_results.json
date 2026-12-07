@@ -1,0 +1,146 @@
+{
+  "listings": {
+    "positive": {
+      "id": 9,
+      "marker": "UNIT17966433886e37A",
+      "status": "AVAILABLE"
+    },
+    "deposit_fail": {
+      "id": 10,
+      "marker": "UNIT17966433886e37B",
+      "status": "AVAILABLE"
+    },
+    "bad_docs": {
+      "id": 11,
+      "marker": "UNIT17966433886e37C",
+      "status": "AVAILABLE"
+    },
+    "cb": {
+      "id": 12,
+      "marker": "UNIT17966433886e37D",
+      "status": "AVAILABLE"
+    }
+  },
+  "analytics": {
+    "totalListings": 12,
+    "availableListings": 7,
+    "listingsByStatus": {
+      "RENTED": 5,
+      "AVAILABLE": 7
+    },
+    "totalApplications": 9,
+    "applicationsByStatus": {
+      "CONFIRMED": 5,
+      "CANCELLED": 4
+    },
+    "confirmedApplications": 5,
+    "cancelledApplications": 4,
+    "rejectedApplications": 0,
+    "totalDepositRequested": 215000.0,
+    "totalDepositPaid": 181000.0,
+    "depositFailures": 2,
+    "esApplications": 1,
+    "esPayments": 1,
+    "eventTypeCounts": {
+      "ListingCreated": 12,
+      "ListingUpdated": 22,
+      "ApplicationSubmitted": 9,
+      "DocumentsVerified": 7,
+      "DepositRequested": 7,
+      "BookingConfirmed": 5,
+      "BookingCancelled": 4,
+      "DepositFailed": 2,
+      "DocumentsRejected": 2,
+      "DocumentsPending": 2,
+      "ApplicationCreated": 1,
+      "ApplicationPaid": 1
+    },
+    "processedEvents": 74
+  },
+  "applications": {
+    "positive_app": 2005,
+    "deposit_fail_app": 2006,
+    "bad_docs_app": 2007,
+    "cb_app": 2008,
+    "es_app": 3000
+  },
+  "run": "17966433886e37",
+  "startedAt": "2026-12-07T11:36:28Z",
+  "finishedAt": "2026-12-07T11:36:32Z",
+  "passed": 12,
+  "failed": 0,
+  "checks": [
+    {
+      "name": "health: все бизнес-сервисы доступны через Gateway",
+      "ok": true,
+      "details": "auth=ok, listing=ok, search=ok, booking=ok, document=ok, analytics=ok, event-store=ok",
+      "elapsedMs": 112.29
+    },
+    {
+      "name": "auth: регистрация tenant/landlord и выдача JWT",
+      "ok": true,
+      "details": "tenant=e2e-tenant-17966433886e37@example.com, landlord=e2e-landlord-17966433886e37@example.com",
+      "elapsedMs": 1493.46
+    },
+    {
+      "name": "RBAC: аноним 401, tenant 403 на публикацию",
+      "ok": true,
+      "details": "401 без токена, 403 для tenant на создание объявления",
+      "elapsedMs": 106.28
+    },
+    {
+      "name": "listing: арендодатель создал 4 объявления (write model)",
+      "ok": true,
+      "details": "positive=#9, deposit_fail=#10, bad_docs=#11, cb=#12",
+      "elapsedMs": 306.39
+    },
+    {
+      "name": "CQRS: Listing -> Kafka listing-events -> Search read model",
+      "ok": true,
+      "details": "read model содержит 12 объявлений, обработано 24 событий",
+      "elapsedMs": 68.28
+    },
+    {
+      "name": "CQRS: подсказки поиска по read-модели",
+      "ok": true,
+      "details": "подсказок: 5",
+      "elapsedMs": 12.78
+    },
+    {
+      "name": "Saga: заявка -> документы -> депозит -> CONFIRMED",
+      "ok": true,
+      "details": "application #2005: CONFIRMED, listing #9 -> RENTED, tx=c46970bd…, шагов Saga=4",
+      "elapsedMs": 186.97
+    },
+    {
+      "name": "Saga-компенсация: отказ депозита -> CANCELLED + listing AVAILABLE",
+      "ok": true,
+      "details": "application #2006: CANCELLED (deposit_failed: Simulated deposit failure…), listing #10 -> AVAILABLE (компенсация)",
+      "elapsedMs": 168.25
+    },
+    {
+      "name": "Saga-компенсация: недействительный документ -> REJECTED + AVAILABLE",
+      "ok": true,
+      "details": "application #2007: REJECTED, документы отклонены реестром, listing #11 -> AVAILABLE",
+      "elapsedMs": 142.88
+    },
+    {
+      "name": "Circuit Breaker: OPEN -> PENDING -> reset -> retry -> CONFIRMED",
+      "ok": true,
+      "details": "CB OPEN после 3 ошибок; application #2008 осталась DOCUMENTS_PENDING; после reset+retry -> CONFIRMED, listing -> RENTED",
+      "elapsedMs": 532.1
+    },
+    {
+      "name": "Event Sourcing: команды -> события -> проекция PAID",
+      "ok": true,
+      "details": "ES application #3000: 2 события ['ApplicationCreated', 'ApplicationPaid'], read model version=2",
+      "elapsedMs": 192.03
+    },
+    {
+      "name": "CQRS-аналитика: воронка заявок и события Saga",
+      "ok": true,
+      "details": "applications=9, confirmed=5, cancelled=4, depositPaid=181000.0, events=74",
+      "elapsedMs": 12.99
+    }
+  ]
+}
