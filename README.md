@@ -7,6 +7,9 @@
 Gateway, RabbitMQ, Kafka, Consul, Prometheus/Grafana/Loki/Jaeger) и добавляет
 прикладные сервисы аренды.
 
+Подробнее об устройстве системы читайте в [ARCHITECTURE.md](./ARCHITECTURE.md).
+
+
 **Авторы:** Мацуков М.В., Верховцева Е.А. (группа 8И42).
 
 ## Что демонстрирует проект
